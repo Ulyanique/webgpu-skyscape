@@ -49,6 +49,21 @@ export function fromJst(day: string, time: string): Date | null {
   const d = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day)
   const t = /^(\d{1,2}):(\d{2})$/.exec(time)
   if (!d || !t) return null
-  const utc = Date.UTC(Number(d[1]), Number(d[2]) - 1, Number(d[3]), Number(t[1]), Number(t[2]))
+  const year = Number(d[1])
+  const month = Number(d[2]) - 1
+  const dayOfMonth = Number(d[3])
+  const hour = Number(t[1])
+  const minute = Number(t[2])
+  if (hour > 23 || minute > 59) return null
+  const utc = Date.UTC(year, month, dayOfMonth, hour, minute)
+  // Reject calendar rollovers like 2026-02-31 or 24:00.
+  const roundTrip = new Date(utc)
+  if (
+    roundTrip.getUTCFullYear() !== year ||
+    roundTrip.getUTCMonth() !== month ||
+    roundTrip.getUTCDate() !== dayOfMonth
+  ) {
+    return null
+  }
   return new Date(utc - JST_OFFSET_MS)
 }

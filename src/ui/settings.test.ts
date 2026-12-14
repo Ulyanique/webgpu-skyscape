@@ -22,4 +22,18 @@ describe('settings', () => {
     expect(live.coverage.value).toBe(0.5)
     expect(live.debug.value).toBe(true)
   })
+
+  it('rejects malformed JST dates and leaves postEffects untouched by URL init', () => {
+    expect(fromJst('2026-2-24', '06:05')).toBeNull()
+    expect(fromJst('2026-12-24', '24:00')).toBeNull()
+    expect(fromJst('2026-12-24', '12:60')).toBeNull()
+    expect(fromJst('2026-02-31', '06:05')).toBeNull()
+
+    live.postEffects.value = false
+    initSettings(readParams('', now))
+    // postEffects is a live UI toggle, not a URL param.
+    expect(live.postEffects.value).toBe(false)
+    expect(live.paused.value).toBe(false)
+    expect(live.hud.value).toBe(true)
+  })
 })

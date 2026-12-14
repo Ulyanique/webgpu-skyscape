@@ -34,6 +34,7 @@ import { readParams } from './params'
 import { moonAdaptation, preExposure } from './render/exposure'
 import { createNightGlow } from './render/nightGlow'
 import { createPipeline } from './render/pipeline'
+import { summarizeMeasureTimes } from './render/measureStats'
 import { createSeaSphere } from './terrain/seaSphere'
 import { cityLightsOnForSunAltitude, setCityLightsOn, setUrbanAreas } from './terrain/cityLights'
 import { loadUrbanAreas } from './terrain/urbanAreas'
@@ -43,10 +44,12 @@ import { waterTime } from './terrain/water'
 import { DebugWindow, debugStats } from './ui/DebugWindow'
 import { GuidanceScreen, showGuidance } from './ui/GuidanceScreen'
 import { hideLoading, LoadingScreen, loadingMessage, setLoadingProgress } from './ui/LoadingScreen'
+import { LOADING_PROGRESS, terrainLoadingProgress, warmupLoadingProgress } from './ui/loadingProgress'
 import { Header } from './ui/Header'
 import { SettingsWindow } from './ui/SettingsWindow'
-import { fps, settingsOpen } from './ui/state'
+import { fps, settingsOpen, started } from './ui/state'
 import { flightDuration, flightTime as flightTimeSignal, initSettings, live, seekTo } from './ui/settings'
+import { keyEventLike, shouldTogglePauseOnSpace } from './ui/keyboard'
 import { effect } from '@preact/signals'
 import { h, render } from 'preact'
 
@@ -61,16 +64,7 @@ const overlay = document.createElement('div')
 document.getElementById('app')!.appendChild(overlay)
 render(h('div', null, h(LoadingScreen, null), h(DebugWindow, null), h(SettingsWindow, null), h(GuidanceScreen, null)), overlay)
 
-// The loading screen's progress at the end of each stage of the start (ADR 0037). Provisional
-// shares, to be tuned so that the bar moves evenly.
-const LOADING = {
-  webgpu: 0.05,
-  clouds: 0.15,
-  hud: 0.2,
-  path: 0.25,
-  shaders: 0.4,
-  terrain: 0.9
-}
+// Stage-end progress values live in ui/loadingProgress.ts (kept there so they can be tested).
 
 /** Vertical field of view. */
 const FIELD_OF_VIEW_DEGREES = 70
@@ -96,7 +90,7 @@ async function start(): Promise<void> {
     trackTimestamp: params.measure && device.features.has('timestamp-query')
   })
   await renderer.init()
-  setLoadingProgress(LOADING.webgpu)
+  setLoadingProgress(LOADING_PROGRESS.webgpu)
   const timestampsSupported = device.features.has('timestamp-query')
   // `trackTimestamp` is missing from the type declarations of the backend in 0.186. The backend
   // reads it each time it starts a pass, so it can be switched while the demo runs.
@@ -182,11 +176,11 @@ async function start(): Promise<void> {
   }
   // Water drops on the screen in clouds (ADR 0011); they need the clouds' density.
   const drops = clouds ? createDrops() : null
-  setLoadingProgress(LOADING.clouds)
+  setLoadingProgress(LOADING_PROGRESS.clouds)
   loadingMessage.value = 'Loading HUD...'
   await loadHudFont()
   const places = await loadPlaces()
-  setLoadingProgress(LOADING.hud)
+  setLoadingProgress(LOADING_PROGRESS.hud)
   debug.hudFont = [...document.fonts].some(face => face.family.includes('Share Tech Mono') && face.status === 'loaded')
   const hud = createHud()
   const pipeline = createPipeline(renderer, scene, camera, [nightGlow.stage, ...(clouds ? [clouds.stage] : [])], {
@@ -227,7 +221,7 @@ async function start(): Promise<void> {
   // The area's JSBSim path (ADR 0035), or another with ?path=NAME.
   loadingMessage.value = 'Loading flight path...'
   const path = await loadPath(params.path ?? area.path)
-  setLoadingProgress(LOADING.path)
+  setLoadingProgress(LOADING_PROGRESS.path)
   loadingMessage.value = 'Compiling shaders...'
   debug.pathSeconds = Number(pathDuration(path).toFixed(1))
   flightDuration.value = pathDuration(path)
@@ -238,6 +232,12 @@ async function start(): Promise<void> {
     camera.aspect = container.clientWidth / container.clientHeight
     camera.updateProjectionMatrix()
     renderer.setSize(container.clientWidth, container.clientHeight)
+  })
+
+  window.addEventListener('keydown', event => {
+    if (!shouldTogglePauseOnSpace(keyEventLike(event), { started: started.value, settingsOpen: settingsOpen.value })) return
+    event.preventDefault()
+    live.paused.value = !live.paused.value
   })
 
   // The start's last stages run in the render loop, with the flight held at its start (ADR 0037):
@@ -281,7 +281,7 @@ async function start(): Promise<void> {
         // This frame compiles them; the stage ends when the GPU has done the frame.
         loadingStage = 'compiling'
         void device.queue.onSubmittedWorkDone().then(() => {
-          setLoadingProgress(LOADING.shaders)
+          setLoadingProgress(LOADING_PROGRESS.shaders)
           loadingMessage.value = 'Loading terrain...'
           loadingStage = 'terrain'
           terrainProgressSince = timer.getElapsed()
@@ -297,19 +297,18 @@ async function start(): Promise<void> {
           }
           // How many tiles the start needs is not known in advance (about 150 at 1920 × 1080), and
           // only a few load at a time, so the share approaches 1 as the ready tiles grow.
-          const share = 1 - Math.exp(-ground.ready / 60)
-          setLoadingProgress(LOADING.shaders + (LOADING.terrain - LOADING.shaders) * share)
+          setLoadingProgress(terrainLoadingProgress(ground.ready))
         }
         const stalled = elapsed - terrainProgressSince > TERRAIN_STALL_TIME
         if ((settledSince !== null && elapsed - settledSince > SETTLE_TIME) || stalled) {
           debug.terrainStalled = stalled
-          setLoadingProgress(LOADING.terrain)
+          setLoadingProgress(LOADING_PROGRESS.terrain)
           loadingMessage.value = 'Warming up...'
           loadingStage = 'warmup'
         }
       } else if (loadingStage === 'warmup') {
         warmupFrames++
-        setLoadingProgress(LOADING.terrain + (1 - LOADING.terrain) * (warmupFrames / WARMUP_FRAMES))
+        setLoadingProgress(warmupLoadingProgress(warmupFrames, WARMUP_FRAMES))
         if (warmupFrames >= WARMUP_FRAMES) {
           loaded = true
           hideLoading()
@@ -516,16 +515,17 @@ async function start(): Promise<void> {
     waterTime.value = flightTime
     // Cloud step C5: the clouds' density at the aircraft, for the effects in clouds. The path has
     // no cloud channel (ADR 0008). Timed, as it runs on the CPU every frame.
+    const isFirst = first
     if (clouds) {
       const start = performance.now()
       cloudDensity = clouds.densityAt(ecefToWorld(frame, state.ecef, aircraftWorld))
       densityMicroseconds += ((performance.now() - start) * 1000 - densityMicroseconds) * 0.05
-      state.cloudDensity = inCloud.update(cloudDensity, first ? 0 : flightDelta)
+      state.cloudDensity = inCloud.update(cloudDensity, isFirst ? 0 : flightDelta)
       debug.cloudDensity = Number(cloudDensity.toFixed(5))
       debug.inCloud = Number(state.cloudDensity.toFixed(3))
       debug.cloudDensityMicroseconds = Number(densityMicroseconds.toFixed(1))
     }
-    cockpit.update(state, first ? 0 : flightDelta, elapsed)
+    cockpit.update(state, isFirst ? 0 : flightDelta, elapsed)
     first = false
     if (terrain) {
       terrain.update(camera, container.clientHeight)
@@ -541,7 +541,7 @@ async function start(): Promise<void> {
     // The drops are not simulated while switched off; they are left as they were.
     if (drops && live.postEffects.value) {
       const start = performance.now()
-      drops.update(renderer, first ? 0 : flightDelta, state.cloudDensity, velocity.length(), camera.quaternion)
+      drops.update(renderer, isFirst ? 0 : flightDelta, state.cloudDensity, velocity.length(), camera.quaternion)
       dropsMilliseconds += (performance.now() - start - dropsMilliseconds) * 0.05
       debug.drops = drops.count
       debug.dropsMs = Number(dropsMilliseconds.toFixed(3))
@@ -578,22 +578,13 @@ async function start(): Promise<void> {
       times.push(performance.now() - begin)
       if (timestamps) gpuTimes.push((await renderer.resolveTimestampsAsync('render')) ?? 0)
     }
-    times.sort((p, q) => p - q)
-    cpuTimes.sort((p, q) => p - q)
-    gpuTimes.sort((p, q) => p - q)
-    const round = (value: number): number => Number(value.toFixed(2))
     let meshes = 0
     scene.traverseVisible(object => {
       if ((object as Mesh).isMesh) meshes++
     })
     debug.measure = {
       size: `${renderer.domElement.width}x${renderer.domElement.height}`,
-      medianMs: round(times[90]),
-      p95Ms: round(times[171]),
-      maxMs: round(times[179]),
-      cpuMedianMs: round(cpuTimes[90]),
-      gpuMedianMs: gpuTimes.length ? round(gpuTimes[90]) : null,
-      gpuP95Ms: gpuTimes.length ? round(gpuTimes[171]) : null,
+      ...summarizeMeasureTimes(times, cpuTimes, gpuTimes),
       visibleMeshes: meshes
     }
     renderer.setAnimationLoop(t => {

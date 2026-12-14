@@ -9,6 +9,11 @@ export interface Places {
   lineAt(longitude: number, latitude: number): string | null
 }
 
+export interface PlaceRecord {
+  name: string
+  rings: number[][]
+}
+
 interface Place {
   name: string
   rings: Float64Array[]
@@ -36,10 +41,9 @@ function inside(place: Place, x: number, y: number): boolean {
   return odd
 }
 
-export async function loadPlaces(): Promise<Places> {
-  const response = await fetch(`${import.meta.env.BASE_URL}places/municipalities.json`)
-  const json = (await response.json()) as { places: { name: string; rings: number[][] }[] }
-  const places: Place[] = json.places.map(({ name, rings }) => {
+/** Builds the place lookup from municipality boundary records (pure, no I/O). */
+export function buildPlaces(records: PlaceRecord[]): Places {
+  const places: Place[] = records.map(({ name, rings }) => {
     const box: [number, number, number, number] = [Infinity, Infinity, -Infinity, -Infinity]
     for (const ring of rings) {
       for (let i = 0; i < ring.length; i += 2) {
@@ -62,4 +66,10 @@ export async function loadPlaces(): Promise<Places> {
       return km < SEA_RADIUS_KM ? 'FLYING OVER THE SEA' : null
     }
   }
+}
+
+export async function loadPlaces(): Promise<Places> {
+  const response = await fetch(`${import.meta.env.BASE_URL}places/municipalities.json`)
+  const json = (await response.json()) as { places: PlaceRecord[] }
+  return buildPlaces(json.places)
 }

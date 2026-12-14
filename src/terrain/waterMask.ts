@@ -16,19 +16,15 @@ export interface Window {
   size: number
 }
 
-/** Null when the tile has no water at all. */
-export function buildWaterMask(
-  heights: HeightSource,
-  areas: { layer: PolygonLayer | null } & Window
-): Uint8Array | null {
+/** Builds the water mask from DEM missing-data only (no vector tile). Pure and testable. */
+export function buildHeightWaterMask(heights: HeightSource): { mask: Uint8Array; hasWater: boolean } {
   const mask = new Uint8Array(MASK_SIZE * MASK_SIZE)
-  let any = false
-
   const { grid } = heights
   if (!grid) {
     mask.fill(255)
-    return mask
+    return { mask, hasWater: true }
   }
+  let hasWater = false
   const n = grid.size
   for (let j = 0; j < MASK_SIZE; j++) {
     for (let i = 0; i < MASK_SIZE; i++) {
@@ -36,10 +32,20 @@ export function buildWaterMask(
       const y = Math.min(Math.max(Math.floor((heights.v0 + ((j + 0.5) / MASK_SIZE) * heights.size) * n), 0), n - 1)
       if (Number.isNaN(grid.heights[y * n + x])) {
         mask[j * MASK_SIZE + i] = 255
-        any = true
+        hasWater = true
       }
     }
   }
+  return { mask, hasWater }
+}
+
+/** Null when the tile has no water at all. */
+export function buildWaterMask(
+  heights: HeightSource,
+  areas: { layer: PolygonLayer | null } & Window
+): Uint8Array | null {
+  const { mask, hasWater: hasHeightWater } = buildHeightWaterMask(heights)
+  let any = hasHeightWater
 
   const { layer } = areas
   if (layer && layer.features.length > 0) {
