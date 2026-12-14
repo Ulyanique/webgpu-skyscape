@@ -28,7 +28,34 @@ export function SettingsWindow() {
     const opener = document.activeElement as HTMLElement | null
     panel.current?.focus()
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') settingsOpen.value = false
+      if (event.key === 'Escape') {
+        settingsOpen.value = false
+        return
+      }
+      // Keep Tab focus inside the modal dialog.
+      if (event.key !== 'Tab') return
+      const root = panel.current
+      if (!root) return
+      const focusable = [...root.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+      )].filter(el => !el.closest('[inert]') && getComputedStyle(el).visibility !== 'hidden')
+      if (focusable.length === 0) {
+        event.preventDefault()
+        root.focus()
+        return
+      }
+      const first = focusable[0]
+      const last = focusable[focusable.length - 1]
+      const active = document.activeElement as HTMLElement | null
+      if (event.shiftKey) {
+        if (active === first || active === root) {
+          event.preventDefault()
+          last.focus()
+        }
+      } else if (active === last) {
+        event.preventDefault()
+        first.focus()
+      }
     }
     window.addEventListener('keydown', onKey)
     return () => {

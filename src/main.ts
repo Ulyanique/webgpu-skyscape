@@ -45,7 +45,7 @@ import { GuidanceScreen, showGuidance } from './ui/GuidanceScreen'
 import { hideLoading, LoadingScreen, loadingMessage, setLoadingProgress } from './ui/LoadingScreen'
 import { Header } from './ui/Header'
 import { SettingsWindow } from './ui/SettingsWindow'
-import { fps, settingsOpen } from './ui/state'
+import { fps, settingsOpen, started } from './ui/state'
 import { flightDuration, flightTime as flightTimeSignal, initSettings, live, seekTo } from './ui/settings'
 import { effect } from '@preact/signals'
 import { h, render } from 'preact'
@@ -238,6 +238,20 @@ async function start(): Promise<void> {
     camera.aspect = container.clientWidth / container.clientHeight
     camera.updateProjectionMatrix()
     renderer.setSize(container.clientWidth, container.clientHeight)
+  })
+
+  window.addEventListener('keydown', event => {
+    if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return
+    const target = event.target as HTMLElement | null
+    const tag = target?.tagName?.toLowerCase()
+    if (tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable) return
+    if (event.code === 'Space') {
+      // Let native button/link activation win when one is focused.
+      if (tag === 'button' || tag === 'a' || target?.getAttribute('role') === 'button' || target?.getAttribute('role') === 'link') return
+      if (!started.value || settingsOpen.value) return
+      event.preventDefault()
+      live.paused.value = !live.paused.value
+    }
   })
 
   // The start's last stages run in the render loop, with the flight held at its start (ADR 0037):
@@ -516,16 +530,17 @@ async function start(): Promise<void> {
     waterTime.value = flightTime
     // Cloud step C5: the clouds' density at the aircraft, for the effects in clouds. The path has
     // no cloud channel (ADR 0008). Timed, as it runs on the CPU every frame.
+    const isFirst = first
     if (clouds) {
       const start = performance.now()
       cloudDensity = clouds.densityAt(ecefToWorld(frame, state.ecef, aircraftWorld))
       densityMicroseconds += ((performance.now() - start) * 1000 - densityMicroseconds) * 0.05
-      state.cloudDensity = inCloud.update(cloudDensity, first ? 0 : flightDelta)
+      state.cloudDensity = inCloud.update(cloudDensity, isFirst ? 0 : flightDelta)
       debug.cloudDensity = Number(cloudDensity.toFixed(5))
       debug.inCloud = Number(state.cloudDensity.toFixed(3))
       debug.cloudDensityMicroseconds = Number(densityMicroseconds.toFixed(1))
     }
-    cockpit.update(state, first ? 0 : flightDelta, elapsed)
+    cockpit.update(state, isFirst ? 0 : flightDelta, elapsed)
     first = false
     if (terrain) {
       terrain.update(camera, container.clientHeight)
@@ -541,7 +556,7 @@ async function start(): Promise<void> {
     // The drops are not simulated while switched off; they are left as they were.
     if (drops && live.postEffects.value) {
       const start = performance.now()
-      drops.update(renderer, first ? 0 : flightDelta, state.cloudDensity, velocity.length(), camera.quaternion)
+      drops.update(renderer, isFirst ? 0 : flightDelta, state.cloudDensity, velocity.length(), camera.quaternion)
       dropsMilliseconds += (performance.now() - start - dropsMilliseconds) * 0.05
       debug.drops = drops.count
       debug.dropsMs = Number(dropsMilliseconds.toFixed(3))
